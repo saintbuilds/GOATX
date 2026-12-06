@@ -299,8 +299,9 @@ async function main() {
                     status: "OBSERVED"
                 });
             });
-            console.log("Progress:", Math.min(i + batch.length, candidates.length), "/", candidates.length);
+            (0, theme_1.progress)(Math.min(i + batch.length, candidates.length), candidates.length, "books fetched");
         }
+        (0, theme_1.progressDone)();
         cleanHistory(serverTime);
         await saveHistory();
         const output = {

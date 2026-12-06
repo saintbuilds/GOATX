@@ -162,8 +162,9 @@ async function main() {
                     failed++;
                 }
             }
-            console.log(`Progress: ${Math.min(i + CONCURRENCY, candidates.length)}/${candidates.length}`);
+            (0, theme_1.progress)(Math.min(i + CONCURRENCY, candidates.length), candidates.length, "pairs scanned");
         }
+        (0, theme_1.progressDone)();
         results.sort((a, b) => b.ratio - a.ratio);
         const snapshot = {
             version: "V5",

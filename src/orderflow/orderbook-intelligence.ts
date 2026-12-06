@@ -6,7 +6,9 @@ import {
   table,
   bold,
   changeColored,
-  ratioColored
+  ratioColored,
+  progress,
+  progressDone
 } from "../ui/theme";
 
 const API = BINANCE_API;
@@ -318,10 +320,14 @@ async function main() {
         }
       });
 
-      console.log(
-        `Progress: ${Math.min(i + batch.length, candidates.length)}/${candidates.length}`
+      progress(
+        Math.min(i + batch.length, candidates.length),
+        candidates.length,
+        "books fetched"
       );
     }
+
+    progressDone();
 
     results.sort((a, b) =>
       Math.abs(b.imbalance1 ?? 0) - Math.abs(a.imbalance1 ?? 0)

@@ -9,7 +9,9 @@ import {
   green,
   red,
   yellow,
-  changeColored
+  changeColored,
+  progress,
+  progressDone
 } from "../ui/theme";
 
 function statusColored(status: string): string {
@@ -448,6 +450,12 @@ async function main() {
           r.complete ? green("COMPLETE") : red("INCOMPLETE")
         ]);
 
+        progress(
+          results.length + failures.length,
+          loaded.candidates.length,
+          `${r.symbol} · ${r.trades.toLocaleString("en-US")} trades`
+        );
+
       } catch (error: any) {
         const message =
           error.response?.data?.msg ?? error.message;
@@ -456,10 +464,18 @@ async function main() {
           symbol: candidate.symbol,
           error: String(message)
         });
+
+        progress(
+          results.length + failures.length,
+          loaded.candidates.length,
+          `${candidate.symbol} · FAILED`
+        );
       }
 
       await new Promise(resolve => setTimeout(resolve, 150));
     }
+
+    progressDone();
 
     if (rows.length) {
       console.log("\n" + table({

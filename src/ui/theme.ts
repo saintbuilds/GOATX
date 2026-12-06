@@ -228,3 +228,28 @@ export function changeColored(formatted: string, value: number): string {
 export function ratioColored(formatted: string, value: number): string {
   return value >= 2 ? accent(formatted) : formatted;
 }
+
+// ─── Live progress ────────────────────────────────────────────────────
+// One-line progress for per-symbol fetch loops: rewrites the same line
+// while the loop runs, so a long fetch feels alive instead of frozen.
+// On a TTY the line updates in place (\r + clear-to-EOL); when output is
+// piped it falls back to one dim line per call so logs stay readable.
+let progressActive = false;
+
+export function progress(current: number, total: number, label: string): void {
+  const line = `  ${current}/${total} ${label}`;
+  if (process.stdout.isTTY) {
+    process.stdout.write(`\r\x1b[K${dim(line)}`);
+  } else {
+    console.log(dim(line));
+  }
+  progressActive = true;
+}
+
+/** End a live progress line (moves to the next line on a TTY). No-op if none is open. */
+export function progressDone(): void {
+  if (process.stdout.isTTY && progressActive) {
+    process.stdout.write("\n");
+  }
+  progressActive = false;
+}

@@ -9,7 +9,9 @@ import {
   green,
   red,
   yellow,
-  changeColored
+  changeColored,
+  progress,
+  progressDone
 } from "../ui/theme";
 
 function classificationColored(classification: string): string {
@@ -430,18 +432,32 @@ async function main() {
         classificationColored(result.classification),
         result.complete ? green("true") : red("false")
       ]);
+
+      progress(
+        results.length + failures.length,
+        candidates.length,
+        `${symbol} · ${result.trades.toLocaleString("en-US")} trades`
+      );
     } catch (error: any) {
       failures.push(symbol);
 
+      progressDone();
       console.log(red(
         `${symbol} | FAILED: ${
           error.response?.status || error.message
         }`
       ));
+      progress(
+        results.length + failures.length,
+        candidates.length,
+        `${symbol} · FAILED`
+      );
     }
 
     await sleep(100);
   }
+
+  progressDone();
 
   if (rows.length) {
     console.log("\n" + table({

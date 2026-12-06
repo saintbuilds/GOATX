@@ -266,6 +266,7 @@ async function main() {
                     statusColored(r.status),
                     r.complete ? (0, theme_1.green)("COMPLETE") : (0, theme_1.red)("INCOMPLETE")
                 ]);
+                (0, theme_1.progress)(results.length + failures.length, loaded.candidates.length, `${r.symbol} · ${r.trades.toLocaleString("en-US")} trades`);
             }
             catch (error) {
                 const message = error.response?.data?.msg ?? error.message;
@@ -273,9 +274,11 @@ async function main() {
                     symbol: candidate.symbol,
                     error: String(message)
                 });
+                (0, theme_1.progress)(results.length + failures.length, loaded.candidates.length, `${candidate.symbol} · FAILED`);
             }
             await new Promise(resolve => setTimeout(resolve, 150));
         }
+        (0, theme_1.progressDone)();
         if (rows.length) {
             console.log("\n" + (0, theme_1.table)({
                 columns: [

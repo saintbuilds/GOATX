@@ -8,6 +8,8 @@ import {
   moduleHeader,
   ratioColored,
   table,
+  progress,
+  progressDone,
 } from "../ui/theme";
 
 const API = BINANCE_API;
@@ -288,13 +290,14 @@ async function main() {
         }
       }
 
-      console.log(
-        `Progress: ${Math.min(
-          i + CONCURRENCY,
-          candidates.length
-        )}/${candidates.length}`
+      progress(
+        Math.min(i + CONCURRENCY, candidates.length),
+        candidates.length,
+        "pairs scanned"
       );
     }
+
+    progressDone();
 
     results.sort((a, b) => b.ratio - a.ratio);
 

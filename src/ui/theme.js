@@ -29,6 +29,8 @@ exports.moduleHeader = moduleHeader;
 exports.table = table;
 exports.changeColored = changeColored;
 exports.ratioColored = ratioColored;
+exports.progress = progress;
+exports.progressDone = progressDone;
 // ─── Palette (mirrors command-center.js theme C) ─────────────────────
 exports.C = {
     reset: "\x1b[0m",
@@ -187,5 +189,28 @@ function changeColored(formatted, value) {
 /** Ratio / volume multiple: accent when notable (>= 2x), plain otherwise. */
 function ratioColored(formatted, value) {
     return value >= 2 ? accent(formatted) : formatted;
+}
+// ─── Live progress ────────────────────────────────────────────────────
+// One-line progress for per-symbol fetch loops: rewrites the same line
+// while the loop runs, so a long fetch feels alive instead of frozen.
+// On a TTY the line updates in place (\r + clear-to-EOL); when output is
+// piped it falls back to one dim line per call so logs stay readable.
+let progressActive = false;
+function progress(current, total, label) {
+    const line = `  ${current}/${total} ${label}`;
+    if (process.stdout.isTTY) {
+        process.stdout.write(`\r\x1b[K${dim(line)}`);
+    }
+    else {
+        console.log(dim(line));
+    }
+    progressActive = true;
+}
+/** End a live progress line (moves to the next line on a TTY). No-op if none is open. */
+function progressDone() {
+    if (process.stdout.isTTY && progressActive) {
+        process.stdout.write("\n");
+    }
+    progressActive = false;
 }
 //# sourceMappingURL=theme.js.map

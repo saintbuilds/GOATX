@@ -5,7 +5,9 @@ import {
   moduleHeader,
   table,
   dim,
-  changeColored
+  changeColored,
+  progress,
+  progressDone
 } from "../ui/theme";
 
 const API = BINANCE_API;
@@ -447,11 +449,14 @@ async function main() {
         });
       });
 
-      console.log(
-        "Progress:", Math.min(i + batch.length, candidates.length),
-        "/", candidates.length
+      progress(
+        Math.min(i + batch.length, candidates.length),
+        candidates.length,
+        "books fetched"
       );
     }
+
+    progressDone();
 
     cleanHistory(serverTime);
     await saveHistory();

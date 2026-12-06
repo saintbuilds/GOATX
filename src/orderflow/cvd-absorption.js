@@ -254,13 +254,17 @@ async function main() {
                 classificationColored(result.classification),
                 result.complete ? (0, theme_1.green)("true") : (0, theme_1.red)("false")
             ]);
+            (0, theme_1.progress)(results.length + failures.length, candidates.length, `${symbol} · ${result.trades.toLocaleString("en-US")} trades`);
         }
         catch (error) {
             failures.push(symbol);
+            (0, theme_1.progressDone)();
             console.log((0, theme_1.red)(`${symbol} | FAILED: ${error.response?.status || error.message}`));
+            (0, theme_1.progress)(results.length + failures.length, candidates.length, `${symbol} · FAILED`);
         }
         await sleep(100);
     }
+    (0, theme_1.progressDone)();
     if (rows.length) {
         console.log("\n" + (0, theme_1.table)({
             columns: [
