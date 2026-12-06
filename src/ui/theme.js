@@ -7,13 +7,12 @@
 // like one app. ANSI only — no dependencies, no side effects.
 //
 // Usage:
-//   import { C, OCEAN, paint, bold, dim, box, table, moduleHeader } from "../ui/theme";
+//   import { C, bold, dim, table, moduleHeader } from "../ui/theme";
 //
 // Presentation only: nothing in here touches data, snapshots, network,
 // or the license check.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.OCEAN = exports.D = exports.B = exports.R = exports.C = void 0;
-exports.paint = paint;
 exports.color = color;
 exports.green = green;
 exports.red = red;
@@ -22,14 +21,10 @@ exports.muted = muted;
 exports.accent = accent;
 exports.bold = bold;
 exports.dim = dim;
-exports.pad = pad;
-exports.padL = padL;
-exports.center = center;
 exports.truncate = truncate;
 exports.stripAnsi = stripAnsi;
 exports.visibleLength = visibleLength;
 exports.sliceVisible = sliceVisible;
-exports.box = box;
 exports.moduleHeader = moduleHeader;
 exports.table = table;
 exports.changeColored = changeColored;
@@ -81,9 +76,6 @@ exports.OCEAN = {
     keyWide: "\x1b[38;2;165;135;255m",
 };
 // ─── Text helpers ─────────────────────────────────────────────────────
-function paint(value, tone) {
-    return tone + value + exports.C.reset;
-}
 function color(str, c) {
     return c + str + exports.R;
 }
@@ -107,25 +99,6 @@ function bold(s) {
 }
 function dim(s) {
     return exports.D + s + exports.R;
-}
-function pad(s, n) {
-    const len = visibleLength(s);
-    if (len >= n)
-        return s;
-    return s + " ".repeat(n - len);
-}
-function padL(s, n) {
-    const len = visibleLength(s);
-    if (len >= n)
-        return s;
-    return " ".repeat(n - len) + s;
-}
-function center(s, n) {
-    const len = visibleLength(s);
-    if (len >= n)
-        return s;
-    const left = Math.floor((n - len) / 2);
-    return " ".repeat(left) + s + " ".repeat(n - len - left);
 }
 function truncate(s, n) {
     if (visibleLength(s) <= n)
@@ -159,26 +132,6 @@ function sliceVisible(s, n) {
         i += 1;
     }
     return out;
-}
-function box(lines, opts = {}) {
-    const { width = 76, title = "", titleColor = exports.C.accent, border = exports.C.g2, padding = 0, } = opts;
-    const inner = Math.max(1, width - 2);
-    const top = `${border}╭${"─".repeat(inner)}╮${exports.R}`;
-    const bottom = `${border}╰${"─".repeat(inner)}╯${exports.R}`;
-    const titleLine = title
-        ? `${border}│${exports.R} ${color(title, titleColor)}${" ".repeat(Math.max(0, inner - visibleLength(title) - 2))} ${border}│${exports.R}`
-        : null;
-    const blankLine = `${border}│${exports.R}${" ".repeat(inner)}${border}│${exports.R}`;
-    const padLines = [];
-    for (let i = 0; i < padding; i++)
-        padLines.push(blankLine);
-    const content = lines.map((l) => {
-        const trimmed = truncate(l, inner);
-        return `${border}│${exports.R} ${trimmed}${" ".repeat(Math.max(0, inner - visibleLength(trimmed)))} ${border}│${exports.R}`;
-    });
-    return [top, titleLine, ...padLines, ...content, ...padLines, bottom]
-        .filter((x) => x !== null)
-        .join("\n");
 }
 // ─── Module header ────────────────────────────────────────────────────
 // Standard two-line header for module screens, matching the menu style:

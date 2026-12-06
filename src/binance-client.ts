@@ -10,4 +10,3 @@ axios.defaults.httpsAgent = new Agent({
 
 export const BINANCE_API = "https://fapi.binance.com";
 export const FUTURES_API_VERSION = "/fapi/v1";
-export const MARKET_TYPE = "USD_S_M_FUTURES";

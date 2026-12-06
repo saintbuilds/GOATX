@@ -6,7 +6,7 @@
 // like one app. ANSI only — no dependencies, no side effects.
 //
 // Usage:
-//   import { C, OCEAN, paint, bold, dim, box, table, moduleHeader } from "../ui/theme";
+//   import { C, bold, dim, table, moduleHeader } from "../ui/theme";
 //
 // Presentation only: nothing in here touches data, snapshots, network,
 // or the license check.
@@ -61,10 +61,6 @@ export const OCEAN = {
 } as const;
 
 // ─── Text helpers ─────────────────────────────────────────────────────
-export function paint(value: string, tone: string): string {
-  return tone + value + C.reset;
-}
-
 export function color(str: string, c: string): string {
   return c + str + R;
 }
@@ -95,25 +91,6 @@ export function bold(s: string): string {
 
 export function dim(s: string): string {
   return D + s + R;
-}
-
-export function pad(s: string, n: number): string {
-  const len = visibleLength(s);
-  if (len >= n) return s;
-  return s + " ".repeat(n - len);
-}
-
-export function padL(s: string, n: number): string {
-  const len = visibleLength(s);
-  if (len >= n) return s;
-  return " ".repeat(n - len) + s;
-}
-
-export function center(s: string, n: number): string {
-  const len = visibleLength(s);
-  if (len >= n) return s;
-  const left = Math.floor((n - len) / 2);
-  return " ".repeat(left) + s + " ".repeat(n - len - left);
 }
 
 export function truncate(s: string, n: number): string {
@@ -151,46 +128,6 @@ export function sliceVisible(s: string, n: number): string {
     i += 1;
   }
   return out;
-}
-
-// ─── Box drawing ─────────────────────────────────────────────────────
-export interface BoxOptions {
-  width?: number;
-  title?: string;
-  titleColor?: string;
-  border?: string;
-  /** Blank lines added inside the top and bottom of the box. Default 0. */
-  padding?: number;
-}
-
-export function box(lines: string[], opts: BoxOptions = {}): string {
-  const {
-    width = 76,
-    title = "",
-    titleColor = C.accent,
-    border = C.g2,
-    padding = 0,
-  } = opts;
-  const inner = Math.max(1, width - 2);
-  const top = `${border}╭${"─".repeat(inner)}╮${R}`;
-  const bottom = `${border}╰${"─".repeat(inner)}╯${R}`;
-  const titleLine = title
-    ? `${border}│${R} ${color(title, titleColor)}${" ".repeat(
-        Math.max(0, inner - visibleLength(title) - 2)
-      )} ${border}│${R}`
-    : null;
-  const blankLine = `${border}│${R}${" ".repeat(inner)}${border}│${R}`;
-  const padLines: string[] = [];
-  for (let i = 0; i < padding; i++) padLines.push(blankLine);
-  const content = lines.map((l) => {
-    const trimmed = truncate(l, inner);
-    return `${border}│${R} ${trimmed}${" ".repeat(
-      Math.max(0, inner - visibleLength(trimmed))
-    )} ${border}│${R}`;
-  });
-  return [top, titleLine, ...padLines, ...content, ...padLines, bottom]
-    .filter((x): x is string => x !== null)
-    .join("\n");
 }
 
 // ─── Module header ────────────────────────────────────────────────────
