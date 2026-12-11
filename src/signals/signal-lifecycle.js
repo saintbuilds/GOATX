@@ -42,6 +42,7 @@ exports.cleanupExpiredSignals = cleanupExpiredSignals;
 exports.displaySignalDashboard = displaySignalDashboard;
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
+const okx_client_1 = require("../okx-client");
 const theme_1 = require("../ui/theme");
 const STATE_DIR = path.resolve("data/state");
 const SIGNAL_STATE_FILE = path.join(STATE_DIR, "signal-lifecycle.json");
@@ -226,11 +227,8 @@ function checkEntryStatus(record, currentPrice) {
 }
 async function fetchCurrentPrice(symbol) {
     try {
-        const axios = await Promise.resolve().then(() => __importStar(require("axios")));
-        const { BINANCE_API, FUTURES_API_VERSION } = await Promise.resolve().then(() => __importStar(require("../binance-client")));
-        const response = await axios.default.get(`${BINANCE_API}${FUTURES_API_VERSION}/ticker/price`, { params: { symbol }, timeout: 5000 });
-        const price = Number(response.data?.price);
-        return Number.isFinite(price) && price > 0 ? price : null;
+        const price = await (0, okx_client_1.getPrice)(symbol);
+        return price !== null && Number.isFinite(price) && price > 0 ? price : null;
     }
     catch {
         return null;

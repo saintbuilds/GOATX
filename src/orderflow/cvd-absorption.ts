@@ -1,6 +1,5 @@
 
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getAggTrades, getServerTime } from "../okx-client";
 import fs from "fs";
 import path from "path";
 import {
@@ -33,13 +32,10 @@ function classificationColored(classification: string): string {
   return classification;
 }
 
-const BASE_URL = BINANCE_API;
 const SNAPSHOT_FILE = "data/snapshots/candidate-coordination.jsonl";
 const OUTPUT_FILE = "data/snapshots/cvd-absorption.jsonl";
 
 const MAX_CANDIDATES = 20;
-const MAX_PAGES = 10;
-const PAGE_LIMIT = 1000;
 const MIN_TRADES = 20;
 
 interface AggTrade {
@@ -89,16 +85,8 @@ interface CVDResult {
   complete: boolean;
 }
 
-const sleep = (ms: number) =>
-  new Promise(resolve => setTimeout(resolve, ms));
-
-async function getServerTime(): Promise<number> {
-  const response = await axios.get(
-    `${BASE_URL}${FUTURES_API_VERSION}/time`,
-    { timeout: 10000 }
-  );
-
-  return Number(response.data.serverTime);
+async function getServerTimeOkx(): Promise<number> {
+  return getServerTime();
 }
 
 function loadCoordination(): CoordinationSnapshot {
@@ -182,78 +170,11 @@ async function fetchAggTrades(
   trades: AggTrade[];
   complete: boolean;
 }> {
-  const all: AggTrade[] = [];
-  let fromId: number | undefined;
-  let complete = false;
-
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const params: Record<string, number> = {
-      limit: PAGE_LIMIT
-    };
-
-    if (fromId === undefined) {
-      params.startTime = startTime;
-      params.endTime = endTime;
-    } else {
-      params.fromId = fromId;
-    }
-
-    const response = await axios.get(
-      `${BASE_URL}${FUTURES_API_VERSION}/aggTrades`,
-      {
-        params: {
-          symbol,
-          ...params
-        },
-        timeout: 15000
-      }
-    );
-
-    const batch = response.data as AggTrade[];
-
-    if (!Array.isArray(batch)) {
-      throw new Error("Format aggregate trades tidak valid");
-    }
-
-    if (batch.length === 0) {
-      complete = true;
-      break;
-    }
-
-    for (const trade of batch) {
-      if (
-        trade.T >= startTime &&
-        trade.T <= endTime
-      ) {
-        all.push(trade);
-      }
-    }
-
-    const last = batch[batch.length - 1];
-
-    if (
-      last.T >= endTime ||
-      batch.length < PAGE_LIMIT
-    ) {
-      complete = true;
-      break;
-    }
-
-    fromId = last.a + 1;
-    await sleep(100);
-  }
-
-  const unique = new Map<number, AggTrade>();
-
-  for (const trade of all) {
-    unique.set(trade.a, trade);
-  }
+  const data = await getAggTrades(symbol, startTime, endTime);
 
   return {
-    trades: Array.from(unique.values()).sort(
-      (a, b) => a.T - b.T
-    ),
-    complete
+    trades: data.trades,
+    complete: data.complete
   };
 }
 
@@ -355,18 +276,19 @@ function analyzeTrades(
 async function main() {
   console.log("\n" + moduleHeader(
     "GOATX CVD & ABSORPTION V1",
-    "Candidate Coordinator V1 · Binance Aggregate Trades · 5m candle"
+    "Candidate Coordinator V1 · OKX Aggregate Trades · 5m candle"
   ));
 
   const coordination = loadCoordination();
-  const serverTime = await getServerTime();
+  const serverTime = await getServerTimeOkx();
 
+  // Freshness window widened 15 -> 30 min (OKX/proxy: radar takes ~16 min, candle is ~20-30 min old by signal time).
   const coordinatorAge = serverTime - coordination.generatedAt;
   const radarAge = serverTime - coordination.radarSnapshotTime;
 
   if (
     coordinatorAge < 0 ||
-    coordinatorAge > 15 * 60 * 1000
+    coordinatorAge > 30 * 60 * 1000
   ) {
     throw new Error(
       `Coordinator snapshot stale: ${Math.round(coordinatorAge / 1000)} sec`
@@ -375,7 +297,7 @@ async function main() {
 
   if (
     radarAge < 0 ||
-    radarAge > 15 * 60 * 1000
+    radarAge > 30 * 60 * 1000
   ) {
     throw new Error(
       `Underlying Radar snapshot stale: ${Math.round(radarAge / 1000)} sec`
@@ -405,56 +327,65 @@ async function main() {
   const failures: string[] = [];
   const rows: string[][] = [];
 
-  for (const symbol of candidates) {
-    try {
-      const data = await fetchAggTrades(
-        symbol,
-        coordination.candleOpenTime,
-        coordination.candleCloseTime
-      );
+  // Same reason as trade-flow: OKX fetches are slow from this server, so
+  // candidates run in parallel batches of 4 (results keep candidate order).
+  const CONCURRENCY = 4;
 
-      const result = analyzeTrades(
-        symbol,
-        data.trades,
-        data.complete
-      );
+  for (let start = 0; start < candidates.length; start += CONCURRENCY) {
+    const batch = candidates.slice(start, start + CONCURRENCY);
+    const outcomes = await Promise.allSettled(
+      batch.map(async (symbol) => {
+        const data = await fetchAggTrades(
+          symbol,
+          coordination.candleOpenTime,
+          coordination.candleCloseTime
+        );
+        return { symbol, result: analyzeTrades(symbol, data.trades, data.complete) };
+      })
+    );
 
-      results.push(result);
+    for (let i = 0; i < batch.length; i++) {
+      const symbol = batch[i];
+      const outcome = outcomes[i];
 
-      rows.push([
-        symbol,
-        String(result.trades),
-        green("$" + Math.round(result.buyQuote)),
-        red("$" + Math.round(result.sellQuote)),
-        changeColored("$" + Math.round(result.cvd), result.cvd),
-        changeColored(result.deltaPercent.toFixed(2) + "%", result.deltaPercent),
-        changeColored(result.priceChangePercent.toFixed(3) + "%", result.priceChangePercent),
-        classificationColored(result.classification),
-        result.complete ? green("true") : red("false")
-      ]);
+      if (outcome.status === "fulfilled") {
+        const result = outcome.value.result;
 
-      progress(
-        results.length + failures.length,
-        candidates.length,
-        `${symbol} · ${result.trades.toLocaleString("en-US")} trades`
-      );
-    } catch (error: any) {
-      failures.push(symbol);
+        results.push(result);
 
-      progressDone();
-      console.log(red(
-        `${symbol} | FAILED: ${
-          error.response?.status || error.message
-        }`
-      ));
-      progress(
-        results.length + failures.length,
-        candidates.length,
-        `${symbol} · FAILED`
-      );
+        rows.push([
+          symbol,
+          String(result.trades),
+          green("$" + Math.round(result.buyQuote)),
+          red("$" + Math.round(result.sellQuote)),
+          changeColored("$" + Math.round(result.cvd), result.cvd),
+          changeColored(result.deltaPercent.toFixed(2) + "%", result.deltaPercent),
+          changeColored(result.priceChangePercent.toFixed(3) + "%", result.priceChangePercent),
+          classificationColored(result.classification),
+          result.complete ? green("true") : red("false")
+        ]);
+
+        progress(
+          results.length + failures.length,
+          candidates.length,
+          `${symbol} · ${result.trades.toLocaleString("en-US")} trades`
+        );
+      } else {
+        failures.push(symbol);
+
+        progressDone();
+        console.log(red(
+          `${symbol} | FAILED: ${
+            outcome.reason?.response?.status || outcome.reason?.message
+          }`
+        ));
+        progress(
+          results.length + failures.length,
+          candidates.length,
+          `${symbol} · FAILED`
+        );
+      }
     }
-
-    await sleep(100);
   }
 
   progressDone();

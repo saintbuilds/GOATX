@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getKlines, getPrice } from "../okx-client";
 import { registerSignal } from "./signal-lifecycle";
 import { accent, bold, green, moduleHeader, muted, red, table, yellow } from "../ui/theme";
 
@@ -135,12 +134,8 @@ interface PersistenceRow {
 
 async function fetchCurrentPrice(symbol: string): Promise<{ price: number; observedAt: number } | null> {
   try {
-    const response = await axios.get(
-      `${BINANCE_API}${FUTURES_API_VERSION}/ticker/price`,
-      { params: { symbol }, timeout: 10000 }
-    );
-    const price = Number(response.data?.price);
-    if (Number.isFinite(price) && price > 0) {
+    const price = await getPrice(symbol);
+    if (price !== null && Number.isFinite(price) && price > 0) {
       return { price, observedAt: Date.now() };
     }
   } catch {}
@@ -149,12 +144,9 @@ async function fetchCurrentPrice(symbol: string): Promise<{ price: number; obser
 
 async function fetchRecentKlines(symbol: string, interval: string = "5m", limit: number = 20): Promise<Array<{ open: number; high: number; low: number; close: number; volume: number; closeTime: number }> | null> {
   try {
-    const response = await axios.get(
-      `${BINANCE_API}${FUTURES_API_VERSION}/klines`,
-      { params: { symbol, interval, limit }, timeout: 10000 }
-    );
-    if (Array.isArray(response.data)) {
-      return response.data.map((k: any) => ({
+    const klines = await getKlines(symbol, interval, { limit });
+    if (Array.isArray(klines)) {
+      return klines.map((k: any) => ({
         open: Number(k[1]),
         high: Number(k[2]),
         low: Number(k[3]),

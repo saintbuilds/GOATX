@@ -1,6 +1,5 @@
 
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getAggTrades, getServerTime } from "../okx-client";
 import { readFile, appendFile } from "fs/promises";
 import {
   moduleHeader,
@@ -23,15 +22,13 @@ function statusColored(status: string): string {
   return status;
 }
 
-const API = BINANCE_API;
 const COORDINATION_FILE = "data/snapshots/candidate-coordination.jsonl";
 const OUTPUT_FILE = "data/snapshots/trade-flow.jsonl";
 
 const WINDOW_MS = 5 * 60 * 1000;
 const MIN_TRADES = 20;
-const PAGE_LIMIT = 1000;
-const MAX_PAGES = 10;
-const MAX_SNAPSHOT_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
 
 type RadarCandidate = {
   symbol: string;
@@ -84,23 +81,19 @@ type FlowResult = {
   status: string;
 };
 
-async function fetchBinanceTime(): Promise<{
+async function fetchOkxTime(): Promise<{
   serverTime: number;
   deviceTime: number;
   offset: number;
 }> {
   const before = Date.now();
 
-  const response = await axios.get(
-    `${API}${FUTURES_API_VERSION}/time`,
-    { timeout: 10000 }
-  );
+  const serverTime = await getServerTime();
 
   const after = Date.now();
-  const serverTime = Number(response.data.serverTime);
 
   if (!Number.isFinite(serverTime)) {
-    throw new Error("Invalid Binance server time");
+    throw new Error("Invalid OKX server time");
   }
 
   const deviceMidpoint = (before + after) / 2;
@@ -113,7 +106,7 @@ async function fetchBinanceTime(): Promise<{
 }
 
 async function loadCandidates(
-  binanceServerTime: number
+  okxServerTime: number
 ): Promise<{
   candidates: RadarCandidate[];
   snapshotAge: number;
@@ -148,9 +141,9 @@ async function loadCandidates(
     throw new Error("Invalid Candidate Coordinator snapshot");
   }
 
-  const snapshotAge = binanceServerTime - coordination.serverTime;
-  const radarSnapshotAge = binanceServerTime - coordination.radarSnapshotTime;
-  const candleAge = binanceServerTime - coordination.candleCloseTime;
+  const snapshotAge = okxServerTime - coordination.serverTime;
+  const radarSnapshotAge = okxServerTime - coordination.radarSnapshotTime;
+  const candleAge = okxServerTime - coordination.candleCloseTime;
 
   if (
     snapshotAge < 0 ||
@@ -175,7 +168,7 @@ async function loadCandidates(
   }
 
   if (
-    coordination.candleCloseTime >= binanceServerTime ||
+    coordination.candleCloseTime >= okxServerTime ||
     candleAge < 0 ||
     candleAge > MAX_SNAPSHOT_AGE_MS
   ) {
@@ -240,69 +233,12 @@ async function fetchTrades(
   pages: number;
   complete: boolean;
 }> {
-  const all: Trade[] = [];
-  let fromId: number | undefined;
-  let pages = 0;
-  let complete = false;
-
-  while (pages < MAX_PAGES) {
-    const params: Record<string, string | number> = {
-      symbol,
-      limit: PAGE_LIMIT
-    };
-
-    if (fromId === undefined) {
-      params.startTime = startTime;
-      params.endTime = endTime;
-    } else {
-      params.fromId = fromId;
-    }
-
-    const response = await axios.get(
-      `${API}${FUTURES_API_VERSION}/aggTrades`,
-      { params, timeout: 15000 }
-    );
-
-    if (!Array.isArray(response.data)) {
-      throw new Error("Invalid Binance aggTrades response");
-    }
-
-    const batch: Trade[] = response.data;
-    pages++;
-
-    if (batch.length === 0) {
-      complete = true;
-      break;
-    }
-
-    for (const trade of batch) {
-      if (trade.T >= startTime && trade.T <= endTime) {
-        all.push(trade);
-      }
-    }
-
-    const last = batch[batch.length - 1];
-
-    if (!last) {
-      complete = true;
-      break;
-    }
-
-    if (
-      last.T >= endTime ||
-      batch.length < PAGE_LIMIT
-    ) {
-      complete = true;
-      break;
-    }
-
-    fromId = last.a + 1;
-  }
+  const data = await getAggTrades(symbol, startTime, endTime);
 
   return {
-    trades: all,
-    pages,
-    complete
+    trades: data.trades,
+    pages: data.pages,
+    complete: data.complete
   };
 }
 
@@ -379,15 +315,15 @@ async function analyze(
 async function main() {
   console.log("\n" + moduleHeader(
     "GOATX TRADE FLOW V4.3",
-    "Aggregate Trades · Server Time · Coordinator V1 · Full USDⓈ-M Futures · Shared ranking · Radar 5m candle"
+    "Aggregate Trades · Server Time · Coordinator V1 · OKX USDT-M Swap · Shared ranking · Radar 5m candle"
   ));
 
   try {
-    const clock = await fetchBinanceTime();
+    const clock = await fetchOkxTime();
 
     console.log("\n===== CLOCK SYNCHRONIZATION =====");
     console.log(
-      "Binance server UTC:",
+      "OKX server UTC:",
       new Date(clock.serverTime).toISOString()
     );
     console.log(
@@ -425,54 +361,63 @@ async function main() {
     const failures: { symbol: string; error: string }[] = [];
     const rows: string[][] = [];
 
-    for (const candidate of loaded.candidates) {
-      try {
-        const r = await analyze(
-          candidate,
-          startTime,
-          endTime
-        );
+    // OKX trade fetches are slow from this server (~2.4 s/request through
+    // the egress proxy) and each symbol needs several pages, so candidates
+    // are fetched in parallel batches of 4. Throughput stays well under
+    // OKX's 20 req / 2 s public limit. Results keep candidate order.
+    const CONCURRENCY = 4;
 
-        results.push(r);
+    for (let start = 0; start < loaded.candidates.length; start += CONCURRENCY) {
+      const batch = loaded.candidates.slice(start, start + CONCURRENCY);
+      const outcomes = await Promise.allSettled(
+        batch.map(candidate => analyze(candidate, startTime, endTime))
+      );
 
-        rows.push([
-          r.symbol,
-          r.tier,
-          r.score.toFixed(1) + "/100",
-          r.radarRatio.toFixed(2) + "x",
-          "$" + r.currentVolume.toFixed(2),
-          green("$" + r.buy.toFixed(2)),
-          red("$" + r.sell.toFixed(2)),
-          changeColored("$" + r.net.toFixed(2), r.net),
-          (r.buyRatio * 100).toFixed(1) + "%",
-          changeColored(r.priceChange.toFixed(3) + "%", r.priceChange),
-          statusColored(r.status),
-          r.complete ? green("COMPLETE") : red("INCOMPLETE")
-        ]);
+      for (let i = 0; i < batch.length; i++) {
+        const candidate = batch[i];
+        const outcome = outcomes[i];
 
-        progress(
-          results.length + failures.length,
-          loaded.candidates.length,
-          `${r.symbol} · ${r.trades.toLocaleString("en-US")} trades`
-        );
+        if (outcome.status === "fulfilled") {
+          const r = outcome.value;
 
-      } catch (error: any) {
-        const message =
-          error.response?.data?.msg ?? error.message;
+          results.push(r);
 
-        failures.push({
-          symbol: candidate.symbol,
-          error: String(message)
-        });
+          rows.push([
+            r.symbol,
+            r.tier,
+            r.score.toFixed(1) + "/100",
+            r.radarRatio.toFixed(2) + "x",
+            "$" + r.currentVolume.toFixed(2),
+            green("$" + r.buy.toFixed(2)),
+            red("$" + r.sell.toFixed(2)),
+            changeColored("$" + r.net.toFixed(2), r.net),
+            (r.buyRatio * 100).toFixed(1) + "%",
+            changeColored(r.priceChange.toFixed(3) + "%", r.priceChange),
+            statusColored(r.status),
+            r.complete ? green("COMPLETE") : red("INCOMPLETE")
+          ]);
 
-        progress(
-          results.length + failures.length,
-          loaded.candidates.length,
-          `${candidate.symbol} · FAILED`
-        );
+          progress(
+            results.length + failures.length,
+            loaded.candidates.length,
+            `${r.symbol} · ${r.trades.toLocaleString("en-US")} trades`
+          );
+        } else {
+          const message =
+            outcome.reason?.response?.data?.msg ?? outcome.reason?.message;
+
+          failures.push({
+            symbol: candidate.symbol,
+            error: String(message)
+          });
+
+          progress(
+            results.length + failures.length,
+            loaded.candidates.length,
+            `${candidate.symbol} · FAILED`
+          );
+        }
       }
-
-      await new Promise(resolve => setTimeout(resolve, 150));
     }
 
     progressDone();

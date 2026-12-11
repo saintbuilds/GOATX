@@ -1,19 +1,15 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-const axios_1 = __importDefault(require("axios"));
-const binance_client_1 = require("../binance-client");
+const okx_client_1 = require("../okx-client");
 const promises_1 = require("node:fs/promises");
 const theme_1 = require("../ui/theme");
-const API = binance_client_1.BINANCE_API;
 const COORDINATION_FILE = "data/snapshots/candidate-coordination.jsonl";
 const OUTPUT_FILE = "data/snapshots/orderbook-intelligence.jsonl";
 const MAX_CANDIDATES = 20;
 const CONCURRENCY = 4;
 const DEPTH_LIMIT = 100;
-const MAX_SNAPSHOT_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
 function numberValue(value) {
     const result = Number(value);
     return Number.isFinite(result) ? result : 0;
@@ -52,15 +48,51 @@ function liquidityLabel(volume24h) {
         return "MODERATE";
     return "HIGHER LIQUIDITY";
 }
-async function getServerTime() {
-    const response = await axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/time`, {
-        timeout: 15000
-    });
-    const serverTime = numberValue(response.data?.serverTime);
-    if (serverTime <= 0) {
-        throw new Error("Invalid Binance server time");
+async function fetchOrderBook(symbol) {
+    const { bids: rawBids, asks: rawAsks } = await (0, okx_client_1.getDepth)(symbol, DEPTH_LIMIT);
+    const bids = parseLevels(rawBids);
+    const asks = parseLevels(rawAsks);
+    if (bids.length === 0 || asks.length === 0) {
+        throw new Error("Empty order book");
     }
-    return serverTime;
+    bids.sort((a, b) => b.price - a.price);
+    asks.sort((a, b) => a.price - b.price);
+    const bestBid = bids[0].price;
+    const bestAsk = asks[0].price;
+    if (bestAsk <= bestBid) {
+        throw new Error("Invalid or crossed order book");
+    }
+    const midPrice = (bestBid + bestAsk) / 2;
+    const spread = bestAsk - bestBid;
+    const spreadBps = (spread / midPrice) * 10000;
+    const bid05 = depthWithin(bids, midPrice, 0.005, "bid");
+    const ask05 = depthWithin(asks, midPrice, 0.005, "ask");
+    const bid1 = depthWithin(bids, midPrice, 0.01, "bid");
+    const ask1 = depthWithin(asks, midPrice, 0.01, "ask");
+    const bid2 = depthWithin(bids, midPrice, 0.02, "bid");
+    const ask2 = depthWithin(asks, midPrice, 0.02, "ask");
+    const total1 = bid1 + ask1;
+    const imbalance1 = total1 > 0
+        ? ((bid1 - ask1) / total1) * 100
+        : null;
+    return {
+        symbol,
+        bestBid,
+        bestAsk,
+        midPrice,
+        spread,
+        spreadBps,
+        bidDepth05: bid05,
+        askDepth05: ask05,
+        bidDepth1: bid1,
+        askDepth1: ask1,
+        bidDepth2: bid2,
+        askDepth2: ask2,
+        imbalance1,
+        bidLevels: bids.length,
+        askLevels: asks.length,
+        status: "SNAPSHOT ONLY"
+    };
 }
 async function loadCoordination() {
     const raw = await (0, promises_1.readFile)(COORDINATION_FILE, "utf8");
@@ -110,63 +142,11 @@ async function loadCoordination() {
     }
     return snapshot;
 }
-async function fetchOrderBook(symbol) {
-    const response = await axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/depth`, {
-        params: {
-            symbol,
-            limit: DEPTH_LIMIT
-        },
-        timeout: 15000
-    });
-    const bids = parseLevels(response.data?.bids ?? []);
-    const asks = parseLevels(response.data?.asks ?? []);
-    if (bids.length === 0 || asks.length === 0) {
-        throw new Error("Empty order book");
-    }
-    bids.sort((a, b) => b.price - a.price);
-    asks.sort((a, b) => a.price - b.price);
-    const bestBid = bids[0].price;
-    const bestAsk = asks[0].price;
-    if (bestAsk <= bestBid) {
-        throw new Error("Invalid or crossed order book");
-    }
-    const midPrice = (bestBid + bestAsk) / 2;
-    const spread = bestAsk - bestBid;
-    const spreadBps = (spread / midPrice) * 10000;
-    const bid05 = depthWithin(bids, midPrice, 0.005, "bid");
-    const ask05 = depthWithin(asks, midPrice, 0.005, "ask");
-    const bid1 = depthWithin(bids, midPrice, 0.01, "bid");
-    const ask1 = depthWithin(asks, midPrice, 0.01, "ask");
-    const bid2 = depthWithin(bids, midPrice, 0.02, "bid");
-    const ask2 = depthWithin(asks, midPrice, 0.02, "ask");
-    const total1 = bid1 + ask1;
-    const imbalance1 = total1 > 0
-        ? ((bid1 - ask1) / total1) * 100
-        : null;
-    return {
-        symbol,
-        bestBid,
-        bestAsk,
-        midPrice,
-        spread,
-        spreadBps,
-        bidDepth05: bid05,
-        askDepth05: ask05,
-        bidDepth1: bid1,
-        askDepth1: ask1,
-        bidDepth2: bid2,
-        askDepth2: ask2,
-        imbalance1,
-        bidLevels: bids.length,
-        askLevels: asks.length,
-        status: "SNAPSHOT ONLY"
-    };
-}
 async function main() {
     console.log("\n" + (0, theme_1.moduleHeader)("GOATX ORDER BOOK INTELLIGENCE V1", "Candidate Coordinator V1 · Futures order book depth"));
     try {
         const snapshot = await loadCoordination();
-        const serverTime = await getServerTime();
+        const serverTime = await (0, okx_client_1.getServerTime)();
         const coordinatorAge = serverTime - snapshot.generatedAt;
         const radarAge = serverTime - snapshot.radarSnapshotTime;
         if (coordinatorAge < 0 ||

@@ -1,5 +1,4 @@
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getInstruments, getTickers24h } from "../okx-client";
 import { isEligibleFuturesUsdt } from "./market-filter";
 import {
   accent,
@@ -13,8 +12,6 @@ import {
   yellow,
 } from "../ui/theme";
 
-const API = BINANCE_API;
-
 function compact(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
   if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
@@ -24,30 +21,23 @@ function compact(n: number): string {
 
 async function main() {
   console.log("");
-  console.log(moduleHeader("GOATX / MARKET DISCOVERY", "BINANCE USDⓈ-M FUTURES · USDT UNIVERSE"));
+  console.log(moduleHeader("GOATX / MARKET DISCOVERY", "OKX USDT-M SWAP · USDT UNIVERSE"));
 
   try {
-    const [infoRes, tickerRes] = await Promise.all([
-      axios.get(`${API}${FUTURES_API_VERSION}/exchangeInfo`, {
-        timeout: 20000
-      }),
-      axios.get(`${API}${FUTURES_API_VERSION}/ticker/24hr`, {
-        timeout: 20000
-      })
+    const [info, ticker] = await Promise.all([
+      getInstruments(),
+      getTickers24h()
     ]);
 
-    const info = infoRes.data;
-    const ticker = tickerRes.data;
-
     if (
-      !Array.isArray(info.symbols) ||
+      !Array.isArray(info) ||
       !Array.isArray(ticker)
     ) {
-      throw new Error("Invalid Binance API response");
+      throw new Error("Invalid OKX API response");
     }
 
     const eligibleSymbols = new Set(
-      info.symbols
+      info
         .filter((s: any) => isEligibleFuturesUsdt(s))
         .map((s: any) => s.symbol)
     );
@@ -100,7 +90,8 @@ async function main() {
         up ? green("UP") : red("DOWN"),
         changeColored(sign + x.change24h.toFixed(2) + "%", x.change24h),
         "$" + compact(x.quoteVolume),
-        compact(x.trades),
+        // OKX does not publish a 24h trade count.
+        x.trades > 0 ? compact(x.trades) : "—",
       ];
     });
 

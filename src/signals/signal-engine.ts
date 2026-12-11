@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getAllPrices, getKlines } from "../okx-client";
+import { computeRiskLevels } from "./risk-levels";
 import { accent, bold, dim, green, moduleHeader, muted, red, yellow } from "../ui/theme";
 
 const DIR = path.resolve("data/snapshots");
 const OUT = path.join(DIR, "signal-events.jsonl");
 
-const MAX_AGE = 5 * 60 * 1000;
+// Widened from 5 min to 30 min: the radar alone takes ~16 min on OKX via this server, and trade-flow/cvd take ~7 min each, so snapshots are ~20 min old when signals generate.
+const MAX_AGE = 30 * 60 * 1000;
 const MIN_TRADES = 20;
 const MIN_SCORE = 65;
 const MIN_DIRECTION = 15;
@@ -76,26 +77,19 @@ async function fetchEntryPrices(symbols: string[]): Promise<Map<string, { price:
   const result = new Map<string, { price: number; observedAt: number }>();
   if (!symbols.length) return result;
 
-  try {
-    const response = await axios.get(
-      `${BINANCE_API}${FUTURES_API_VERSION}/ticker/price`,
-      { timeout: 20000 }
-    );
-
-    if (!Array.isArray(response.data)) {
-      return result;
-    }
-
+  for (let attempt = 0; attempt < 2 && result.size < symbols.length; attempt++) {
+   try {
+    const prices = await getAllPrices();
     const observedAt = Date.now();
-    for (const row of response.data) {
-      if (typeof row.symbol !== "string") continue;
-      const price = Number(row.price);
-      if (symbols.includes(row.symbol) && Number.isFinite(price) && price > 0) {
-        result.set(row.symbol, { price, observedAt });
+    for (const symbol of symbols) {
+      const price = prices.get(symbol);
+      if (price !== undefined && Number.isFinite(price) && price > 0) {
+        result.set(symbol, { price, observedAt });
       }
     }
-  } catch {
+   } catch {
     // Leave missing prices out; callers must handle absence.
+   }
   }
 
   return result;
@@ -309,9 +303,25 @@ async function main() {
       generatedAt: confluence.generatedAt,
       entryPrice: entry ? entry.price : null,
       entryObservedAt: entry ? entry.observedAt : null,
-      entrySource: entry ? "BINANCE_USD_S_M_FUTURES_TICKER_PRICE" : null
+      entrySource: entry ? "OKX_SWAP_TICKER_PRICE" : null
     });
   }
+
+  // Attach TP/SL to actionable signals (same formula as
+  // signal-intelligence) so outcomes can be judged TP-vs-SL-first.
+  await Promise.all(results
+    .filter(x => (x.decision === "BUY WATCH" || x.decision === "SELL WATCH") && finite(x.entryPrice))
+    .map(async x => {
+      const rows = await getKlines(x.symbol, "5m", { limit: 20 }).catch(() => []);
+      const klines = rows.map(k => ({ high: k[2], low: k[3], close: k[4] }));
+      const levels = computeRiskLevels(x.decision === "BUY WATCH" ? "LONG" : "SHORT", x.entryPrice, klines);
+      x.stopLoss = levels.stopLoss;
+      x.tp1 = levels.tp1;
+      x.tp2 = levels.tp2;
+      x.tp3 = levels.tp3;
+      x.riskReward = levels.riskReward;
+      x.tpSlWarnings = levels.warnings;
+    }));
 
   const counts = {
     buy: results.filter(x => x.decision === "BUY WATCH").length,

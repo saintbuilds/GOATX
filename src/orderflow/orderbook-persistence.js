@@ -1,19 +1,15 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-const axios_1 = __importDefault(require("axios"));
-const binance_client_1 = require("../binance-client");
+const okx_client_1 = require("../okx-client");
 const promises_1 = require("node:fs/promises");
 const theme_1 = require("../ui/theme");
-const API = binance_client_1.BINANCE_API;
 const COORDINATION_FILE = "data/snapshots/candidate-coordination.jsonl";
 const OUTPUT_FILE = "data/snapshots/orderbook-persistence.jsonl";
 const MAX_CANDIDATES = 20;
 const CONCURRENCY = 4;
 const DEPTH_LIMIT = 100;
-const MAX_SNAPSHOT_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
 const WALL_PRICE_TOLERANCE = 0.0005;
 const MAX_HISTORY_GAP_MS = 150_000;
 const STATE_FILE = "data/state/orderbook-wall-history-futures.json";
@@ -65,16 +61,6 @@ function parseLevels(raw) {
         x.price > 0 &&
         x.quantity > 0);
 }
-async function getServerTime() {
-    const response = await axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/time`, {
-        timeout: 15000
-    });
-    const time = Number(response.data?.serverTime);
-    if (!Number.isFinite(time) || time <= 0) {
-        throw new Error("Invalid Binance server time");
-    }
-    return time;
-}
 async function loadCoordination() {
     const raw = await (0, promises_1.readFile)(COORDINATION_FILE, "utf8");
     const lines = raw.trim().split("\n");
@@ -124,15 +110,9 @@ async function loadCoordination() {
     return snapshot;
 }
 async function fetchBook(symbol) {
-    const response = await axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/depth`, {
-        params: {
-            symbol,
-            limit: DEPTH_LIMIT
-        },
-        timeout: 15000
-    });
-    const bids = parseLevels(response.data?.bids ?? []);
-    const asks = parseLevels(response.data?.asks ?? []);
+    const { bids: rawBids, asks: rawAsks } = await (0, okx_client_1.getDepth)(symbol, DEPTH_LIMIT);
+    const bids = parseLevels(rawBids);
+    const asks = parseLevels(rawAsks);
     if (!bids.length || !asks.length) {
         throw new Error("Empty order book");
     }
@@ -247,7 +227,7 @@ async function main() {
         await (0, promises_1.mkdir)("data/snapshots", { recursive: true });
         await (0, promises_1.mkdir)("data/state", { recursive: true });
         await loadHistory();
-        const serverTime = await getServerTime();
+        const serverTime = await (0, okx_client_1.getServerTime)();
         const coordination = await loadCoordination();
         const coordinatorAge = serverTime - coordination.generatedAt;
         const radarAge = serverTime - coordination.radarSnapshotTime;

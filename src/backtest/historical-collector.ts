@@ -1,9 +1,7 @@
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getAllPrices, getKlines } from "../okx-client";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { moduleHeader, dim, green, red } from "../ui/theme";
 
-const API = BINANCE_API;
 const INPUT_SIGNAL_EVENTS = "data/snapshots/signal-events.jsonl";
 const INPUT_CONFLUENCE = "data/snapshots/market-confluence.jsonl";
 const OUTPUT = "data/snapshots/historical-outcomes.jsonl";
@@ -12,7 +10,7 @@ const MAX_SIGNAL_AGE_MS = 10 * 60 * 1000;
 const MAX_SOURCE_AGE_MS = 5 * 60 * 1000;
 
 type Event = {
-  type: "SIGNAL" | "OUTCOME";
+  type: string;
   id: string;
   symbol: string;
   [key: string]: any;
@@ -41,22 +39,11 @@ async function main() {
 
   const now = Date.now();
 
-  // Fetch current Futures ticker prices once (used as exit prices).
-  const priceResponse = await axios.get(
-    `${API}${FUTURES_API_VERSION}/ticker/price`,
-    { timeout: 20000 }
-  );
+  // Fetch current OKX swap ticker prices once (used as exit prices).
+  const prices = await getAllPrices();
 
-  if (!Array.isArray(priceResponse.data)) {
-    throw new Error("Invalid Binance Futures ticker response");
-  }
-
-  const prices = new Map<string, number>();
-  for (const row of priceResponse.data) {
-    const price = Number(row.price);
-    if (typeof row.symbol === "string" && Number.isFinite(price) && price > 0) {
-      prices.set(row.symbol, price);
-    }
+  if (!(prices instanceof Map)) {
+    throw new Error("Invalid OKX ticker response");
   }
 
   const events = await readEvents(OUTPUT);
@@ -74,13 +61,37 @@ async function main() {
   const signalEvents = await readEvents(INPUT_SIGNAL_EVENTS);
   let signalsSource = "signal-events";
 
-  let signalRows = signalEvents
-    .filter(x => x.type === "SIGNAL")
-    .filter(x => {
-      const t = parseTimestamp(x.generatedAt);
-      if (t === null) return false;
-      return (now - t) <= MAX_SIGNAL_AGE_MS;
-    });
+  // Signal engine writes one SIGNAL_BATCH event holding every result;
+  // expand it into one SIGNAL row per symbol. No age gate on registration:
+  // dedup by id protects re-runs, and exit prices come from the candle at
+  // each horizon target, so backfilling an older batch stays honest.
+  const expanded: Event[] = [];
+  for (const ev of signalEvents) {
+    if (ev.type === "SIGNAL") {
+      expanded.push(ev);
+    } else if (ev.type === "SIGNAL_BATCH" && Array.isArray(ev.results)) {
+      for (const r of ev.results) {
+        if (typeof r?.symbol !== "string") continue;
+        if (!Number.isFinite(Number(r.entryPrice)) || Number(r.entryPrice) <= 0) continue;
+        expanded.push({
+          type: "SIGNAL",
+          id: `${ev.id}:${r.symbol}`,
+          symbol: r.symbol,
+          decision: r.decision,
+          signalTier: r.signalTier,
+          signalGeneratedAt: ev.generatedAt,
+          entryObservedAt: r.entryObservedAt,
+          entryPrice: Number(r.entryPrice),
+          entrySource: r.entrySource || "OKX_SWAP_TICKER_PRICE",
+          confluenceScore: r.confluenceScore,
+          directionalIndex: r.directionalIndex,
+          dataQuality: r.dataQuality,
+          reasons: r.reasons || []
+        });
+      }
+    }
+  }
+  let signalRows = expanded;
 
   if (!signalRows.length) {
     // Fallback: market-confluence results without a recorded entry price.
@@ -128,7 +139,7 @@ async function main() {
           bias: result.bias,
           warnings: result.warnings || [],
           dataQuality: result.dataQuality,
-          entrySource: "BINANCE_USD_S_M_FUTURES_TICKER_PRICE"
+          entrySource: "OKX_SWAP_TICKER_PRICE"
         });
       }
     }
@@ -168,17 +179,41 @@ async function main() {
       const targetTime = entryTime + minutes * 60 * 1000;
       if (now < targetTime) continue; // no lookahead bias: exit only after entry
 
+      // Exit at the horizon, not whenever this collector happens to run:
+      // fresh runs use the live ticker, late runs use the 1m candle that
+      // covers the target time so a 5m outcome is really a 5m outcome.
+      let exitPrice = currentPrice;
+      let exitSource = "OKX_SWAP_TICKER_PRICE";
+      if (now - targetTime > 2 * 60 * 1000) {
+        const candles = await getKlines(symbol, "1m", {
+          startTime: targetTime - 60 * 1000,
+          endTime: targetTime,
+          limit: 3
+        }).catch(() => []);
+        const candle = candles.filter(c => c[0] <= targetTime).pop();
+        if (!candle || !Number.isFinite(candle[4]) || candle[4] <= 0) continue;
+        exitPrice = candle[4];
+        exitSource = "OKX_1M_CANDLE_CLOSE";
+      }
+
+      const returnPct = ((exitPrice / entryPrice) - 1) * 100;
+      const decision = String(signal.decision || "");
       additions.push({
         type: "OUTCOME",
         id: signal.id,
         symbol,
+        decision: signal.decision ?? null,
         horizonMinutes: minutes,
         targetAt: new Date(targetTime).toISOString(),
         observedAt: new Date(now).toISOString(),
         observationLagMs: now - targetTime,
         entryPrice,
-        exitPrice: currentPrice,
-        returnPct: ((currentPrice / entryPrice) - 1) * 100
+        exitPrice,
+        exitSource,
+        returnPct,
+        directionalReturnPct:
+          decision.startsWith("BUY") ? returnPct :
+          decision.startsWith("SELL") ? -returnPct : null
       });
 
       knownOutcomes.add(key);
@@ -198,7 +233,7 @@ async function main() {
 
   console.log("\n" + moduleHeader(
     "GOATX HISTORICAL COLLECTOR (FUTURES)",
-    "Binance Futures ticker prices · Signal & outcome history"
+    "OKX swap ticker prices · Signal & outcome history"
   ));
   console.log(dim("Signals source:") + " " + signalsSource);
   console.log(dim("Snapshot:") + " " + (signalEvents.length ? "signal-events.jsonl" : "market-confluence.jsonl"));

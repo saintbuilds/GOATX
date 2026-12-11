@@ -1,13 +1,8 @@
 "use strict";
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
-const axios_1 = __importDefault(require("axios"));
-const binance_client_1 = require("../binance-client");
+const okx_client_1 = require("../okx-client");
 const market_filter_1 = require("./market-filter");
 const theme_1 = require("../ui/theme");
-const API = binance_client_1.BINANCE_API;
 function compact(n) {
     if (n >= 1e9)
         return (n / 1e9).toFixed(2) + "B";
@@ -19,23 +14,17 @@ function compact(n) {
 }
 async function main() {
     console.log("");
-    console.log((0, theme_1.moduleHeader)("GOATX / MARKET DISCOVERY", "BINANCE USDⓈ-M FUTURES · USDT UNIVERSE"));
+    console.log((0, theme_1.moduleHeader)("GOATX / MARKET DISCOVERY", "OKX USDT-M SWAP · USDT UNIVERSE"));
     try {
-        const [infoRes, tickerRes] = await Promise.all([
-            axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/exchangeInfo`, {
-                timeout: 20000
-            }),
-            axios_1.default.get(`${API}${binance_client_1.FUTURES_API_VERSION}/ticker/24hr`, {
-                timeout: 20000
-            })
+        const [info, ticker] = await Promise.all([
+            (0, okx_client_1.getInstruments)(),
+            (0, okx_client_1.getTickers24h)()
         ]);
-        const info = infoRes.data;
-        const ticker = tickerRes.data;
-        if (!Array.isArray(info.symbols) ||
+        if (!Array.isArray(info) ||
             !Array.isArray(ticker)) {
-            throw new Error("Invalid Binance API response");
+            throw new Error("Invalid OKX API response");
         }
-        const eligibleSymbols = new Set(info.symbols
+        const eligibleSymbols = new Set(info
             .filter((s) => (0, market_filter_1.isEligibleFuturesUsdt)(s))
             .map((s) => s.symbol));
         const markets = ticker
@@ -73,7 +62,8 @@ async function main() {
                 up ? (0, theme_1.green)("UP") : (0, theme_1.red)("DOWN"),
                 (0, theme_1.changeColored)(sign + x.change24h.toFixed(2) + "%", x.change24h),
                 "$" + compact(x.quoteVolume),
-                compact(x.trades),
+                // OKX does not publish a 24h trade count.
+                x.trades > 0 ? compact(x.trades) : "—",
             ];
         });
         console.log((0, theme_1.table)({

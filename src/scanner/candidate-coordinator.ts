@@ -1,6 +1,5 @@
 
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getServerTime } from "../okx-client";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import {
   accent,
@@ -14,13 +13,12 @@ import {
   yellow,
 } from "../ui/theme";
 
-const API = BINANCE_API;
-
 const RADAR_FILE = "data/snapshots/volume-radar.jsonl";
 const OUTPUT_FILE = "data/snapshots/candidate-coordination.jsonl";
 
 const WINDOW_MS = 5 * 60 * 1000;
-const MAX_SNAPSHOT_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
 
 const MAX_CANDIDATES = 20;
 const STANDARD_SLOTS = 15;
@@ -51,16 +49,11 @@ type RadarSnapshot = {
   results: RadarCandidate[];
 };
 
-async function getServerTime(): Promise<number> {
-  const response = await axios.get(
-    `${API}${FUTURES_API_VERSION}/time`,
-    { timeout: 15000 }
-  );
-
-  const serverTime = Number(response.data.serverTime);
+async function getServerTimeOkx(): Promise<number> {
+  const serverTime = await getServerTime();
 
   if (!Number.isFinite(serverTime)) {
-    throw new Error("Invalid Binance server time");
+    throw new Error("Invalid OKX server time");
   }
 
   return serverTime;
@@ -95,10 +88,17 @@ function percentileRanks(
 }
 
 function classifyTier(candidate: RadarCandidate): string {
+  // OKX does not publish a 24h trade count, so trades24h is 0 (unknown)
+  // and must not gate the tier; quote volume + current volume decide.
+  const tradesOk =
+    candidate.trades24h === 0 ? true : candidate.trades24h >= 1000;
+  const tradesOkSecondary =
+    candidate.trades24h === 0 ? true : candidate.trades24h >= 300;
+
   if (
     candidate.quoteVolume24h >= 500000 &&
     candidate.currentVolume >= 500 &&
-    candidate.trades24h >= 1000
+    tradesOk
   ) {
     return "PRIORITY";
   }
@@ -106,7 +106,7 @@ function classifyTier(candidate: RadarCandidate): string {
   if (
     candidate.quoteVolume24h >= 100000 &&
     candidate.currentVolume >= 100 &&
-    candidate.trades24h >= 300
+    tradesOkSecondary
   ) {
     return "SECONDARY";
   }
@@ -127,10 +127,14 @@ function rankCandidates(
     x => Math.log1p(Math.max(0, x.currentVolume))
   );
 
-  const tradeRanks = percentileRanks(
-    candidates,
-    x => Math.log1p(Math.max(0, x.trades24h))
-  );
+  // OKX does not publish a 24h trade count: when every candidate reports
+  // 0, trade ranks carry no signal, so give all of them the neutral 50.
+  const tradeRanks = candidates.every(x => x.trades24h === 0)
+    ? new Map(candidates.map(x => [x.symbol, 50]))
+    : percentileRanks(
+        candidates,
+        x => Math.log1p(Math.max(0, x.trades24h))
+      );
 
   const liquidityRanks = percentileRanks(
     candidates,
@@ -226,7 +230,7 @@ async function loadRadar(): Promise<{
     throw new Error("Invalid Radar V5 snapshot");
   }
 
-  const serverTime = await getServerTime();
+  const serverTime = await getServerTimeOkx();
 
   const snapshotAge = serverTime - snapshot.serverTime;
   const candleAge = serverTime - snapshot.candleCloseTime;

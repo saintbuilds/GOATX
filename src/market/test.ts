@@ -1,21 +1,10 @@
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getInstruments } from "../okx-client";
 import { moduleHeader } from "../ui/theme";
 
 async function main() {
-  console.log("\n" + moduleHeader("GOATX BINANCE CONNECTION", "BINANCE USDⓈ-M FUTURES · CONNECTION CHECK"));
+  console.log("\n" + moduleHeader("GOATX OKX CONNECTION", "OKX USDT-M SWAP · CONNECTION CHECK"));
   try {
-    const response = await axios.get(
-      `${BINANCE_API}${FUTURES_API_VERSION}/exchangeInfo`,
-      { timeout: 15000 }
-    );
-
-    const symbols = response.data.symbols.filter(
-      (s: any) =>
-        s.status === "TRADING" &&
-    s.quoteAsset === "USDT" &&
-    s.isFuturesTradingAllowed
-    );
+    const symbols = await getInstruments();
 
     console.log("Connection: ONLINE");
     console.log("Futures USDT pairs:", symbols.length);

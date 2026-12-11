@@ -13,7 +13,7 @@
     "signal-tracking": "node src/signals/signal-tracking.js dashboard"
   },
   "keywords": [
-    "binance",
+    "okx",
     "futures",
     "trading",
     "signal",

@@ -1,7 +1,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/GOATX-FUTURES%20INTELLIGENCE-blue?style=for-the-badge">
-  <img src="https://img.shields.io/badge/MARKET-Binance%20USD%E2%93%88--M-orange?style=for-the-badge">
+  <img src="https://img.shields.io/badge/MARKET-OKX%20USDT%20Perpetual-orange?style=for-the-badge">
   <img src="https://img.shields.io/badge/MODE-OBSERVATION%20ONLY-brightgreen?style=for-the-badge">
 </p>
 
@@ -20,7 +20,7 @@
 
 ## About
 
-GOATX is a modular market intelligence terminal built to observe and analyze Binance USDⓈ-M Futures market data.
+GOATX is a modular market intelligence terminal built to observe and analyze OKX USDT perpetual swap market data.
 
 It combines multiple market-analysis modules into one terminal, helping users monitor market activity, identify unusual conditions, and study signal behavior.
 
@@ -43,7 +43,7 @@ It combines multiple market-analysis modules into one terminal, helping users mo
 
 ## Market & Data
 
-- **Exchange:** Binance USDⓈ-M Futures
+- **Exchange:** OKX USDT perpetual swaps
 - **Market:** Futures
 - **Data:** Public market data
 - **Execution:** Disabled
@@ -60,7 +60,7 @@ Requirements:
 Clone the repository:
 
 ```bash
-git clone https://github.com/smnalfrz/GOATX.git
+git clone https://github.com/saintbuilds/GOATX.git
 cd GOATX
 ```
 
@@ -103,8 +103,8 @@ Include your intended username or GitHub profile when requesting a key.
   <b>SAINT</b><br>
   Developer & Project Maintainer
   <br><br>
-  <a href="https://github.com/smnalfrz">GitHub</a> ·
-  <a href="https://github.com/smnalfrz/GOATX">Repository</a>
+  <a href="https://github.com/saintbuilds">GitHub</a> ·
+  <a href="https://github.com/saintbuilds/GOATX">Repository</a>
   <br>
   <a href="mailto:smnalfrz@gmail.com">smnalfrz@gmail.com</a>
 </p>

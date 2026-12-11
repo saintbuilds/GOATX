@@ -32,14 +32,10 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
-const axios_1 = __importDefault(require("axios"));
-const binance_client_1 = require("../binance-client");
+const okx_client_1 = require("../okx-client");
 const signal_lifecycle_1 = require("./signal-lifecycle");
 const theme_1 = require("../ui/theme");
 const SNAPSHOT_DIR = path.resolve("data/snapshots");
@@ -80,9 +76,8 @@ function roundPrice(value) {
 }
 async function fetchCurrentPrice(symbol) {
     try {
-        const response = await axios_1.default.get(`${binance_client_1.BINANCE_API}${binance_client_1.FUTURES_API_VERSION}/ticker/price`, { params: { symbol }, timeout: 10000 });
-        const price = Number(response.data?.price);
-        if (Number.isFinite(price) && price > 0) {
+        const price = await (0, okx_client_1.getPrice)(symbol);
+        if (price !== null && Number.isFinite(price) && price > 0) {
             return { price, observedAt: Date.now() };
         }
     }
@@ -91,9 +86,9 @@ async function fetchCurrentPrice(symbol) {
 }
 async function fetchRecentKlines(symbol, interval = "5m", limit = 20) {
     try {
-        const response = await axios_1.default.get(`${binance_client_1.BINANCE_API}${binance_client_1.FUTURES_API_VERSION}/klines`, { params: { symbol, interval, limit }, timeout: 10000 });
-        if (Array.isArray(response.data)) {
-            return response.data.map((k) => ({
+        const klines = await (0, okx_client_1.getKlines)(symbol, interval, { limit });
+        if (Array.isArray(klines)) {
+            return klines.map((k) => ({
                 open: Number(k[1]),
                 high: Number(k[2]),
                 low: Number(k[3]),

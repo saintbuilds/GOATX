@@ -1,5 +1,4 @@
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getDepth, getServerTime } from "../okx-client";
 import { appendFile, mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import {
   moduleHeader,
@@ -10,14 +9,14 @@ import {
   progressDone
 } from "../ui/theme";
 
-const API = BINANCE_API;
 const COORDINATION_FILE = "data/snapshots/candidate-coordination.jsonl";
 const OUTPUT_FILE = "data/snapshots/orderbook-persistence.jsonl";
 
 const MAX_CANDIDATES = 20;
 const CONCURRENCY = 4;
 const DEPTH_LIMIT = 100;
-const MAX_SNAPSHOT_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
 const WALL_PRICE_TOLERANCE = 0.0005;
 const MAX_HISTORY_GAP_MS = 150_000;
 const STATE_FILE = "data/state/orderbook-wall-history-futures.json";
@@ -97,7 +96,7 @@ async function saveHistory() {
   await rename(temp, STATE_FILE);
 }
 
-function parseLevels(raw: string[][]): Level[] {
+function parseLevels(raw: any[][]): Level[] {
   return raw
     .map(([p, q]) => {
       const price = Number(p);
@@ -116,20 +115,6 @@ function parseLevels(raw: string[][]): Level[] {
       x.price > 0 &&
       x.quantity > 0
     );
-}
-
-async function getServerTime(): Promise<number> {
-  const response = await axios.get(`${API}${FUTURES_API_VERSION}/time`, {
-    timeout: 15000
-  });
-
-  const time = Number(response.data?.serverTime);
-
-  if (!Number.isFinite(time) || time <= 0) {
-    throw new Error("Invalid Binance server time");
-  }
-
-  return time;
 }
 
 async function loadCoordination(): Promise<CoordinationSnapshot> {
@@ -199,16 +184,13 @@ async function loadCoordination(): Promise<CoordinationSnapshot> {
 }
 
 async function fetchBook(symbol: string) {
-  const response = await axios.get(`${API}${FUTURES_API_VERSION}/depth`, {
-    params: {
-      symbol,
-      limit: DEPTH_LIMIT
-    },
-    timeout: 15000
-  });
+  const { bids: rawBids, asks: rawAsks } = await getDepth(
+    symbol,
+    DEPTH_LIMIT
+  );
 
-  const bids = parseLevels(response.data?.bids ?? []);
-  const asks = parseLevels(response.data?.asks ?? []);
+  const bids = parseLevels(rawBids);
+  const asks = parseLevels(rawAsks);
 
   if (!bids.length || !asks.length) {
     throw new Error("Empty order book");

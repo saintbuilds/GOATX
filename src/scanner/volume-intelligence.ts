@@ -1,6 +1,5 @@
 
-import axios from "axios";
-import { BINANCE_API, FUTURES_API_VERSION } from "../binance-client";
+import { getInstruments, getKlines, getServerTime, getTickers24h } from "../okx-client";
 import { appendFile, mkdir } from "node:fs/promises";
 import { isEligibleFuturesUsdt } from "./market-filter";
 import {
@@ -12,7 +11,6 @@ import {
   progressDone,
 } from "../ui/theme";
 
-const API = BINANCE_API;
 const CONCURRENCY = 6;
 const SNAPSHOT_FILE = "data/snapshots/volume-radar.jsonl";
 const INTERVAL_MS = 5 * 60 * 1000;
@@ -40,24 +38,16 @@ type CandleWindow = {
   candleCloseTime: number;
 };
 
-async function getBinanceTime(): Promise<{
+async function getOkxTime(): Promise<{
   serverTime: number;
   deviceTime: number;
   offset: number;
 }> {
   const before = Date.now();
 
-  const response = await axios.get(
-    `${API}${FUTURES_API_VERSION}/time`,
-    { timeout: 15000 }
-  );
+  const serverTime = await getServerTime();
 
   const after = Date.now();
-  const serverTime = Number(response.data.serverTime);
-
-  if (!Number.isFinite(serverTime)) {
-    throw new Error("Invalid Binance server time");
-  }
 
   const deviceTime = Math.floor((before + after) / 2);
 
@@ -77,21 +67,15 @@ async function getAnomaly(
       window.candleOpenTime -
       BASELINE_CANDLES * INTERVAL_MS;
 
-    const response = await axios.get(
-      `${API}${FUTURES_API_VERSION}/klines`,
+    const candles = await getKlines(
+      candidate.symbol,
+      "5m",
       {
-        params: {
-          symbol: candidate.symbol,
-          interval: "5m",
-          startTime,
-          endTime: window.candleCloseTime,
-          limit: BASELINE_CANDLES + 1
-        },
-        timeout: 20000
+        startTime,
+        endTime: window.candleCloseTime,
+        limit: BASELINE_CANDLES + 1
       }
     );
-
-    const candles = response.data;
 
     if (
       !Array.isArray(candles) ||
@@ -174,15 +158,15 @@ async function saveSnapshot(data: object) {
 }
 
 async function main() {
-  console.log("\n" + moduleHeader("GOATX FULL MARKET RADAR V5", "FULL BINANCE USDⓈ-M FUTURES USDT · 5M · BASELINE 20 CANDLES"));
-  console.log("Mode: FULL BINANCE USDⓈ-M FUTURES USDT");
-  console.log("Time source: Binance Server Time");
+  console.log("\n" + moduleHeader("GOATX FULL MARKET RADAR V5", "FULL OKX USDT-M SWAP · 5M · BASELINE 20 CANDLES"));
+  console.log("Mode: FULL OKX USDT-M SWAP");
+  console.log("Time source: OKX Server Time");
   console.log("Timeframe: 5m");
   console.log("Baseline: 20 completed candles");
   console.log("Loading market universe...\n");
 
   try {
-    const clock = await getBinanceTime();
+    const clock = await getOkxTime();
 
     const candleOpenTime =
       Math.floor(clock.serverTime / INTERVAL_MS) *
@@ -198,9 +182,9 @@ async function main() {
       candleCloseTime
     };
 
-    console.log("===== BINANCE CLOCK SYNC =====");
+    console.log("===== OKX CLOCK SYNC =====");
     console.log(
-      "Binance UTC:",
+      "OKX UTC:",
       new Date(clock.serverTime).toISOString()
     );
     console.log(
@@ -221,27 +205,20 @@ async function main() {
     console.log("Window: LAST COMPLETED 5m CANDLE");
     console.log("All pairs use the SAME candle\n");
 
-    const [infoRes, tickerRes] = await Promise.all([
-      axios.get(`${API}${FUTURES_API_VERSION}/exchangeInfo`, {
-        timeout: 30000
-      }),
-      axios.get(`${API}${FUTURES_API_VERSION}/ticker/24hr`, {
-        timeout: 30000
-      })
+    const [info, ticker] = await Promise.all([
+      getInstruments(),
+      getTickers24h()
     ]);
 
-    const info = infoRes.data;
-    const ticker = tickerRes.data;
-
     if (
-      !Array.isArray(info.symbols) ||
+      !Array.isArray(info) ||
       !Array.isArray(ticker)
     ) {
-      throw new Error("Invalid Binance API response");
+      throw new Error("Invalid OKX API response");
     }
 
     const eligible = new Set(
-      info.symbols
+      info
         .filter((s: any) => isEligibleFuturesUsdt(s))
         .map((s: any) => s.symbol)
     );
@@ -301,12 +278,21 @@ async function main() {
 
     results.sort((a, b) => b.ratio - a.ratio);
 
+    // The full-universe scan takes ~16 min through this server's egress
+    // proxy (~2.4 s per OKX request), so the snapshot timestamp must be the
+    // COMPLETION time, not the scan start (clock). Downstream freshness
+    // checks measure age from it; stamping the start time made every
+    // snapshot stale on arrival. scanStartedAt still records the true start.
+    // Device time runs ~2 s behind OKX server time (clock.offset);
+    // negligible at these scales.
+    const completedAt = Date.now();
+
     const snapshot = {
       version: "V5",
       scanStartedAt: new Date(clock.serverTime).toISOString(),
-      savedAt: new Date(clock.serverTime).toISOString(),
-      serverTime: clock.serverTime,
-      deviceTime: clock.deviceTime,
+      savedAt: new Date(completedAt).toISOString(),
+      serverTime: completedAt,
+      deviceTime: completedAt,
       clockOffsetMs: clock.offset,
       candleOpenTime,
       candleCloseTime,
@@ -316,7 +302,7 @@ async function main() {
       candleCloseISO: new Date(
         candleCloseTime
       ).toISOString(),
-      market: "BINANCE_USD_S_M_FUTURES_USDT",
+      market: "OKX_USDT_SWAP",
       timeframe: "5m",
       baselineCandles: BASELINE_CANDLES,
       universe: candidates.length,

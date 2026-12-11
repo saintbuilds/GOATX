@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getPrice } from "../okx-client";
 import { bold, changeColored, green, moduleHeader, muted, red, table, yellow } from "../ui/theme";
 
 const STATE_DIR = path.resolve("data/state");
@@ -223,14 +224,8 @@ function checkEntryStatus(record: SignalRecord, currentPrice: number): "NOT_REAC
 
 async function fetchCurrentPrice(symbol: string): Promise<number | null> {
   try {
-    const axios = await import("axios");
-    const { BINANCE_API, FUTURES_API_VERSION } = await import("../binance-client");
-    const response = await axios.default.get(
-      `${BINANCE_API}${FUTURES_API_VERSION}/ticker/price`,
-      { params: { symbol }, timeout: 5000 }
-    );
-    const price = Number(response.data?.price);
-    return Number.isFinite(price) && price > 0 ? price : null;
+    const price = await getPrice(symbol);
+    return price !== null && Number.isFinite(price) && price > 0 ? price : null;
   } catch {
     return null;
   }

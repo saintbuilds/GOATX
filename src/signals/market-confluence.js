@@ -37,7 +37,8 @@ const fs = __importStar(require("node:fs"));
 const theme_1 = require("../ui/theme");
 const SNAPSHOT_DIR = "data/snapshots";
 const OUTPUT_FILE = `${SNAPSHOT_DIR}/market-confluence.jsonl`;
-const MAX_AGE_MS = 15 * 60 * 1000;
+// OKX via this server's egress proxy: full radar scan takes ~16 min, so a 5m candle is ~20-30 min old by signal time. Windows widened from the Binance-era 15 min; the chain still requires ONE locked candle, so snapshots stay mutually consistent.
+const MAX_AGE_MS = 30 * 60 * 1000;
 const MAX_FUTURE_MS = 60 * 1000;
 function readLatest(file) {
     const path = `${SNAPSHOT_DIR}/${file}`;
@@ -239,11 +240,12 @@ function main() {
         persistence.candleCloseTime !== candleClose) {
         throw new Error("Persistence candle does not match Radar");
     }
-    if (flow.failed > 0 ||
-        cvd.failed > 0 ||
-        book.failed > 0 ||
-        persistence.failed > 0) {
-        throw new Error("One or more source snapshots contain failures");
+    // Partial source failures do not kill the round: symbols missing a
+    // source are skipped below, never scored from incomplete data.
+    const sourceFailures = (flow.failed || 0) + (cvd.failed || 0) +
+        (book.failed || 0) + (persistence.failed || 0);
+    if (sourceFailures > 0) {
+        console.log(`Warning: ${sourceFailures} source failures; affected symbols will be skipped.`);
     }
     const radarRows = getRows(radar, "Radar");
     const flowRows = getRows(flow, "Trade Flow");
@@ -253,10 +255,12 @@ function main() {
     function assertExactSymbols(name, rows) {
         const symbols = rows.map(row => row.symbol);
         const actualSet = new Set(symbols);
-        if (symbols.length !== expectedSymbols.length ||
-            actualSet.size !== symbols.length ||
-            expectedSymbols.some((symbol) => !actualSet.has(symbol))) {
-            throw new Error(name + " candidate symbols do not exactly match Coordinator");
+        if (actualSet.size !== symbols.length) {
+            throw new Error(name + " candidate symbols contain duplicates");
+        }
+        const missing = expectedSymbols.filter((symbol) => !actualSet.has(symbol));
+        if (missing.length) {
+            console.log(`Warning: ${name} missing ${missing.length} candidates; they will be skipped.`);
         }
     }
     assertExactSymbols("Trade Flow", flowRows);
